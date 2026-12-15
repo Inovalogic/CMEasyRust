@@ -1,0 +1,364 @@
+diff --git a/src/config.rs b/src/config.rs
+index 1391ed4..67189de 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -9,7 +9,7 @@ use std::{
+     time::{Duration, Instant, SystemTime},
+ };
+ 
+-use anyhow::{anyhow, Result};
++use anyhow::{anyhow, bail, Result};
+ use bytes::Bytes;
+ use rand::Rng;
+ use regex::Regex;
+@@ -27,7 +27,8 @@ pub use permanent_password::{
+     preset_permanent_password_storage_is_usable_for_auth, ENCRYPT_MAX_LEN,
+ };
+ use permanent_password::{
+-    decode_permanent_password_h1_from_hashed_storage, decrypt_permanent_password_str_or_original,
++    constant_time_eq_32, decode_permanent_password_h1_from_hashed_storage,
++    decrypt_permanent_password_str_or_original,
+     encode_permanent_password_encrypted_storage_from_h1, password_is_empty_or_not_hashed,
+     preset_permanent_password_storage_matches_plain, DEFAULT_SALT_LEN, PASSWORD_ENC_VERSION,
+ };
+@@ -1242,6 +1243,104 @@ impl Config {
+         config.store();
+     }
+ 
++    // CMEasyRust: durable store helpers.
++    //
++    // Stock `store()` logs a failed write and returns nothing, and the stock
++    // getters read the in-process cache. A managed deployment that prepares
++    // this installation's config for a freshly started stock process needs
++    // the stronger guarantee "a new process will load exactly this state",
++    // so every helper below stores through the stock path, reloads the
++    // persisted file independently of the cache and compares.
++
++    /// Replaces the settings option map and verifies the persisted file.
++    pub fn set_options_durable(v: HashMap<String, String>) -> Result<()> {
++        let mut expected = v.clone();
++        Self::purify_options(&mut expected);
++        Self::set_options(v);
++        let stored = Config::load_::<Config2>("2");
++        if stored.options == expected {
++            Ok(())
++        } else {
++            bail!("settings options were not persisted");
++        }
++    }
++
++    /// Sets the permanent password and verifies that the persisted storage
++    /// authenticates exactly `password` with the persisted salt.
++    pub fn set_permanent_password_durable(password: &str) -> Result<()> {
++        if password.is_empty() {
++            bail!("permanent password must not be empty");
++        }
++        if !Self::set_permanent_password(password) {
++            bail!("permanent password rejected");
++        }
++        let stored = Config::load_::<Config>("");
++        let Some(stored_h1) = decode_permanent_password_h1_from_storage(&stored.password) else {
++            bail!("permanent password storage was not persisted");
++        };
++        if stored.salt.is_empty() {
++            bail!("permanent password salt was not persisted");
++        }
++        let h1 = compute_permanent_password_h1(password, &stored.salt);
++        if !constant_time_eq_32(&h1, &stored_h1) {
++            bail!("persisted permanent password does not match");
++        }
++        Ok(())
++    }
++
++    /// Sets the socks proxy state and verifies the persisted (decrypted) value.
++    pub fn set_socks_durable(socks: Option<Socks5Server>) -> Result<()> {
++        Self::set_socks(socks.clone());
++        let stored = Config2::load();
++        if stored.socks == socks {
++            Ok(())
++        } else {
++            bail!("proxy configuration was not persisted");
++        }
++    }
++
++    /// Generates a new keypair for this installation, stores it synchronously
++    /// and returns it only after the persisted file reads back the same key
++    /// pair. Clears the key-confirmed flags so the next registration carries
++    /// the new public key.
++    pub fn renew_key_pair() -> Result<KeyPair> {
++        let (pk, sk) = sign::gen_keypair();
++        let key_pair: KeyPair = (sk.0.to_vec(), pk.0.into());
++        {
++            let mut config = CONFIG.write().unwrap();
++            config.key_pair = key_pair.clone();
++            config.key_confirmed = false;
++            config.keys_confirmed.clear();
++            config.store();
++        }
++        let stored = Config::load_::<Config>("");
++        if stored.key_pair != key_pair {
++            bail!("renewed key pair was not persisted");
++        }
++        *KEY_PAIR.lock().unwrap() = Some(key_pair.clone());
++        Ok(key_pair)
++    }
++
++    /// CMEasyRust: the peer id this installation will register with, with
++    /// the guarantee that the persisted config carries the same id. Stock
++    /// `get_id` generates and stores an id on first use without reporting a
++    /// store failure; a child process would then generate a different id.
++    pub fn get_id_durable() -> Result<String> {
++        let id = Self::get_id();
++        if id.is_empty() {
++            bail!("no peer id could be generated");
++        }
++        // Same decoding as `Config::load`: the id is stored in `enc_id`.
++        let stored = Config::load_::<Config>("");
++        let (stored_id, encrypted, _) =
++            decrypt_str_or_original(&stored.enc_id, PASSWORD_ENC_VERSION);
++        let stored_id = if encrypted { stored_id } else { stored.id };
++        if stored_id != id {
++            bail!("peer id was not persisted");
++        }
++        Ok(id)
++    }
++
+     pub fn get_option(k: &str) -> String {
+         get_or(
+             &OVERWRITE_SETTINGS,
+@@ -2225,6 +2324,27 @@ impl LocalConfig {
+         option2bool(k, &Self::get_option(k))
+     }
+ 
++    // CMEasyRust: replace-and-store counterpart of `Config::set_options` for the
++    // local layer, verified against the persisted file (see `Config::set_options_durable`).
++    pub fn set_options_durable(mut v: HashMap<String, String>) -> Result<()> {
++        v.retain(|k, v| {
++            is_option_can_save(&OVERWRITE_LOCAL_SETTINGS, k, &DEFAULT_LOCAL_SETTINGS, v)
++        });
++        {
++            let mut config = LOCAL_CONFIG.write().unwrap();
++            if config.options != v {
++                config.options = v.clone();
++                config.store();
++            }
++        }
++        let stored = Config::load_::<LocalConfig>("_local");
++        if stored.options == v {
++            Ok(())
++        } else {
++            bail!("local options were not persisted");
++        }
++    }
++
+     pub fn set_option(k: String, v: String) {
+         if !is_option_can_save(&OVERWRITE_LOCAL_SETTINGS, &k, &DEFAULT_LOCAL_SETTINGS, &v) {
+             let mut config = LOCAL_CONFIG.write().unwrap();
+@@ -2387,6 +2507,28 @@ impl UserDefaultConfig {
+         }
+     }
+ 
++    // CMEasyRust: replace-and-store counterpart of `Config::set_options` for the
++    // display layer, verified against the persisted file.
++    pub fn set_options_durable(mut v: HashMap<String, String>) -> Result<()> {
++        v.retain(|k, v| {
++            is_option_can_save(&OVERWRITE_DISPLAY_SETTINGS, k, &DEFAULT_DISPLAY_SETTINGS, v)
++        });
++        {
++            let mut config = USER_DEFAULT_CONFIG.write().unwrap();
++            if config.0.options != v {
++                config.0.options = v.clone();
++                config.0.store();
++            }
++            config.1 = Instant::now();
++        }
++        let stored = Config::load_::<UserDefaultConfig>("_default");
++        if stored.options == v {
++            Ok(())
++        } else {
++            bail!("display options were not persisted");
++        }
++    }
++
+     pub fn set(&mut self, key: String, value: String) {
+         if !is_option_can_save(
+             &OVERWRITE_DISPLAY_SETTINGS,
+@@ -3345,6 +3487,178 @@ mod tests {
+         test()
+     }
+ 
++    // CMEasyRust: durable store helpers - verified against the persisted files.
++
++    /// Snapshot/restore of the option layers touched by the durable tests.
++    struct OptionLayersGuard {
++        settings: HashMap<String, String>,
++        local: HashMap<String, String>,
++        display: HashMap<String, String>,
++        socks: Option<Socks5Server>,
++    }
++
++    impl OptionLayersGuard {
++        fn new() -> Self {
++            OptionLayersGuard {
++                settings: CONFIG2.read().unwrap().options.clone(),
++                local: LOCAL_CONFIG.read().unwrap().options.clone(),
++                display: USER_DEFAULT_CONFIG.read().unwrap().0.options.clone(),
++                socks: CONFIG2.read().unwrap().socks.clone(),
++            }
++        }
++    }
++
++    impl Drop for OptionLayersGuard {
++        fn drop(&mut self) {
++            Config::set_options(self.settings.clone());
++            Config::set_socks(self.socks.clone());
++            let _ = LocalConfig::set_options_durable(self.local.clone());
++            let _ = UserDefaultConfig::set_options_durable(self.display.clone());
++        }
++    }
++
++    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
++        pairs
++            .iter()
++            .map(|(k, v)| (k.to_string(), v.to_string()))
++            .collect()
++    }
++
++    #[test]
++    fn test_cm_set_options_durable_replaces_and_reads_back_from_disk() {
++        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
++            let _layers = OptionLayersGuard::new();
++            assert!(Config::set_options_durable(map(&[("cm-a", "1"), ("cm-b", "2")])).is_ok());
++            let stored = Config::load_::<Config2>("2");
++            assert_eq!(stored.options.get("cm-a").map(String::as_str), Some("1"));
++            assert_eq!(stored.options.get("cm-b").map(String::as_str), Some("2"));
++            // next request without cm-b: the stale key must not survive on disk
++            assert!(Config::set_options_durable(map(&[("cm-a", "3")])).is_ok());
++            let stored = Config::load_::<Config2>("2");
++            assert_eq!(stored.options.get("cm-a").map(String::as_str), Some("3"));
++            assert!(stored.options.get("cm-b").is_none());
++        });
++    }
++
++    #[test]
++    fn test_cm_local_and_display_set_options_durable() {
++        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
++            let _layers = OptionLayersGuard::new();
++            assert!(LocalConfig::set_options_durable(map(&[("enable-udp-punch", "N")])).is_ok());
++            assert_eq!(
++                Config::load_::<LocalConfig>("_local")
++                    .options
++                    .get("enable-udp-punch")
++                    .map(String::as_str),
++                Some("N")
++            );
++            assert_eq!(LocalConfig::get_option("enable-udp-punch"), "N");
++            assert!(UserDefaultConfig::set_options_durable(map(&[("cm-display", "x")])).is_ok());
++            assert_eq!(
++                Config::load_::<UserDefaultConfig>("_default")
++                    .options
++                    .get("cm-display")
++                    .map(String::as_str),
++                Some("x")
++            );
++            assert!(LocalConfig::set_options_durable(HashMap::new()).is_ok());
++            assert!(Config::load_::<LocalConfig>("_local").options.is_empty());
++        });
++    }
++
++    #[test]
++    fn test_cm_set_options_durable_fails_when_file_cannot_be_written() {
++        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
++            let _layers = OptionLayersGuard::new();
++            let file = Config::file_("2");
++            let _ = fs::remove_file(&file);
++            // a directory in place of the file makes the stock store fail
++            fs::create_dir_all(&file).unwrap();
++            let r = Config::set_options_durable(map(&[("cm-a", "1")]));
++            fs::remove_dir_all(&file).unwrap();
++            assert!(
++                r.is_err(),
++                "cache was updated but disk was not: must be Err"
++            );
++            // the in-process cache does see the value - exactly the gap the helper closes
++            assert_eq!(Config::get_option("cm-a"), "1");
++        });
++    }
++
++    #[test]
++    fn test_cm_set_permanent_password_durable_verifies_persisted_hash() {
++        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
++            let pw = "0123456789abcdef0123456789abcdef";
++            assert!(Config::set_permanent_password_durable(pw).is_ok());
++            let stored = Config::load_::<Config>("");
++            let h1 = decode_permanent_password_h1_from_storage(&stored.password).unwrap();
++            assert!(constant_time_eq_32(
++                &h1,
++                &compute_permanent_password_h1(pw, &stored.salt)
++            ));
++            assert!(!constant_time_eq_32(
++                &h1,
++                &compute_permanent_password_h1("other", &stored.salt)
++            ));
++            assert!(Config::set_permanent_password_durable("").is_err());
++        });
++    }
++
++    #[test]
++    fn test_cm_renew_key_pair_is_persisted_and_fresh() {
++        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
++            let kp1 = Config::renew_key_pair().unwrap();
++            assert_eq!(Config::load_::<Config>("").key_pair, kp1);
++            assert_eq!(Config::get_key_pair(), kp1);
++            assert!(!Config::get_key_confirmed());
++            let kp2 = Config::renew_key_pair().unwrap();
++            assert_ne!(kp1, kp2);
++            assert_eq!(Config::load_::<Config>("").key_pair, kp2);
++            assert_eq!(Config::get_key_pair(), kp2);
++        });
++    }
++
++    #[test]
++    fn test_cm_get_id_durable_matches_persisted_id() {
++        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
++            let id = Config::get_id_durable().unwrap();
++            assert!(!id.is_empty());
++            // On disk the id lives encrypted in `enc_id`, `id` is blank.
++            let stored = Config::load_::<Config>("");
++            assert_eq!(stored.id, "");
++            let (disk_id, encrypted, _) =
++                decrypt_str_or_original(&stored.enc_id, PASSWORD_ENC_VERSION);
++            assert!(encrypted);
++            assert_eq!(disk_id, id);
++            assert_eq!(Config::get_id_durable().unwrap(), id);
++            let mut cfg = Config::default();
++            cfg.id = "preset-id".to_owned();
++            cfg.store();
++            *CONFIG.write().unwrap() = cfg;
++            assert_eq!(Config::get_id_durable().unwrap(), "preset-id");
++            // Cache and disk disagree -> not durable.
++            CONFIG.write().unwrap().id = "cache-only".to_owned();
++            assert!(Config::get_id_durable().is_err());
++        });
++    }
++
++    #[test]
++    fn test_cm_set_socks_durable_roundtrip() {
++        with_config_and_hard_settings(Config::default(), HashMap::new(), || {
++            let _layers = OptionLayersGuard::new();
++            let socks = Some(Socks5Server {
++                proxy: "proxy.local:3128".to_owned(),
++                username: "u".to_owned(),
++                password: "p".to_owned(),
++            });
++            assert!(Config::set_socks_durable(socks.clone()).is_ok());
++            assert_eq!(Config2::load().socks, socks);
++            assert!(Config::is_proxy());
++            assert!(Config::set_socks_durable(None).is_ok());
++            assert_eq!(Config2::load().socks, None);
++        });
++    }
++
+     #[test]
+     fn test_serialize() {
+         let cfg: Config = Default::default();

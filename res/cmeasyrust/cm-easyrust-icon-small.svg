@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="#3381A8">
+  <!-- Two 2 px ring segments: outer radius 7, inner radius 5. -->
+  <path d="M14.344 5.042 A7 7 0 0 1 5.042 14.344 L5.887 12.532 A5 5 0 0 0 12.532 5.887 Z
+           M1.656 10.958 A7 7 0 0 1 10.958 1.656 L10.113 3.468 A5 5 0 0 0 3.468 10.113 Z"/>
+  <!-- Open C: 2 px stroke, 1.5 px radial clearance from ring. -->
+  <path d="M10.475 5.525 A3.5 3.5 0 1 0 10.475 10.475 L9.061 9.061 A1.5 1.5 0 1 1 9.061 6.939 Z"/>
+</svg>

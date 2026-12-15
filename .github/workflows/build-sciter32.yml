@@ -1,0 +1,143 @@
+name: Build Sciter32
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+
+jobs:
+  build-sciter32:
+    name: Sciter32
+    runs-on: windows-2022
+
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          submodules: recursive
+
+      # CMEasyRust: apply the versioned hbb_common delta only inside CI.
+      # The gitlink deliberately remains the exact RustDesk 1.4.9 upstream SHA.
+      - name: CMEasyRust - patch hbb_common
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/Ver1_4_9__006'
+          test -f .github/patches/hbb_common-cmeasyrust.patch
+          expected='7e1c392c62d39c364127307cd408421dd5f8cfb0'
+          actual="$(git -C libs/hbb_common rev-parse HEAD)"
+          if [ "$actual" != "$expected" ]; then
+            echo "ERROR: unexpected hbb_common SHA: $actual (expected $expected)" >&2
+            exit 1
+          fi
+          git -C libs/hbb_common apply --check ../../.github/patches/hbb_common-cmeasyrust.patch
+          git -C libs/hbb_common apply ../../.github/patches/hbb_common-cmeasyrust.patch
+          git -C libs/hbb_common diff --check
+          grep -q 'pub fn renew_key_pair' libs/hbb_common/src/config.rs
+          grep -q 'pub fn set_options_durable' libs/hbb_common/src/config.rs
+          echo 'CMEasyRust hbb_common patch applied successfully.'
+
+      # CMEasyRust: res/cmeasyrust/version.txt is the CM version of this
+      # release branch (1000 + its revision) on the upstream release.
+      - name: CMEasyRust - check product version
+        shell: bash
+        run: python3 res/cmeasyrust/check-version.py --branch "$GITHUB_REF_NAME"
+
+      - name: Install LLVM 32-bit
+        uses: rustdesk-org/install-llvm-action-32bit@6aa7d9ad3df84dff01cd4596dd0fc880a7f47fce
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          # CMEasyRust: keep i686 host for Sciter32 + 32-bit LLVM build scripts.
+          # rustup 1.29.1 on x64 Windows requires explicit --force-non-host.
+          rustup toolchain install nightly-2023-10-13-i686-pc-windows-msvc \
+            --target i686-pc-windows-msvc \
+            --component rustfmt \
+            --profile minimal --no-self-update --force-non-host
+          rustup default nightly-2023-10-13-i686-pc-windows-msvc \
+            --force-non-host
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+        with:
+          prefix-key: windows-2022-sciter
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: x86-windows-static
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet x86-windows-static \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r log; do
+              echo "$log:"
+              echo "======"
+              cat "$log"
+              echo "======"
+            done
+            exit 1
+          fi
+
+      - name: Build RustDesk Sciter32
+        shell: bash
+        run: |
+          python3 res/inline-sciter.py
+
+          sed -i 's/branch = "dyn"/branch = "dyn_x86"/g' ./Cargo.toml
+
+          cargo update \
+            -p sciter-rs \
+            --precise 674e07d3066ca9a92ced3816203ab6b652629d1e
+
+          cargo build \
+            --locked \
+            --features inline,vram,hwcodec \
+            --release \
+            --bins
+
+          mkdir -p Release
+          cp target/release/rustdesk.exe Release/CMEasyRust.exe
+
+          curl -LJ \
+            -o Release/sciter.dll \
+            https://github.com/c-smile/sciter-sdk/raw/master/bin.win/x32/sciter.dll
+
+      # CMEasyRust: the distributed executable carries the CM product version
+      # as its file version, the upstream version as its product version and
+      # the upstream release in Comments; each value is checked on its own.
+      - name: CMEasyRust - check version resource of CMEasyRust.exe
+        shell: bash
+        run: python3 res/cmeasyrust/check-version.py --branch "$GITHUB_REF_NAME" --variant sciter --exe Release/CMEasyRust.exe
+
+      - name: Upload Sciter32
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: CMEasyRust-Sciter32
+          path: Release
+          retention-days: 7
