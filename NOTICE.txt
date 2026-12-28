@@ -1,0 +1,38 @@
+CMEasyRust 1.4.9.1006
+====================
+
+CMEasyRust is based on RustDesk 1.4.9.
+https://github.com/rustdesk/rustdesk
+
+RustDesk copyright (C) 2026 Purslane Tech Pte. Ltd.
+The original authors and contributors retain their respective copyrights.
+Modifications copyright (C) 2026 Inova Logic, s.r.o.
+
+Inova Logic, s.r.o. modified RustDesk for integration with Customer Monitor.
+The changes include interprocess communication, branding, build settings
+and Windows file version information. The source snapshot for this release
+is dated 14 December 2026.
+
+License
+-------
+CMEasyRust is licensed under the GNU Affero General Public License,
+version 3 (AGPLv3). See LICENCE for the full text. You may use, study,
+modify and redistribute CMEasyRust under the terms of that license.
+CMEasyRust is provided without warranty to the extent permitted by the
+license and applicable law.
+
+Customer Monitor registration and licensing terms do not limit your
+rights under the AGPLv3. Access to Customer Monitor services is governed
+by the applicable service agreement.
+
+Source code and build information
+---------------------------------
+For the source code of this version, select CMEasyRust 1.4.9.1006 at
+https://www.customermonitor.eu/cmeasyrust
+
+Third-party components
+----------------------
+Third-party components are subject to their respective licenses.
+See THIRD_PARTY_NOTICES.txt for component notices. The Flutter edition
+also includes flutter/FLUTTER_NOTICES.txt and the original compressed
+notices in flutter/data/flutter_assets/NOTICES.Z.

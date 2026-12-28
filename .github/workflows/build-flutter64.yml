@@ -33,7 +33,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = 'refs/heads/Ver1_4_9__006'
           test -f .github/patches/hbb_common-cmeasyrust.patch
           expected='7e1c392c62d39c364127307cd408421dd5f8cfb0'
           actual="$(git -C libs/hbb_common rev-parse HEAD)"
@@ -52,7 +51,7 @@ jobs:
       # release branch (1000 + its revision) on the upstream release.
       - name: CMEasyRust - check product version
         shell: bash
-        run: python3 res/cmeasyrust/check-version.py --branch "$GITHUB_REF_NAME"
+        run: python3 res/cmeasyrust/check-version.py
 
       - name: Install prerequisites
         run: |
@@ -152,7 +151,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = 'refs/heads/Ver1_4_9__006'
           test -f .github/patches/hbb_common-cmeasyrust.patch
           expected='7e1c392c62d39c364127307cd408421dd5f8cfb0'
           actual="$(git -C libs/hbb_common rev-parse HEAD)"
@@ -171,7 +169,7 @@ jobs:
       # release branch (1000 + its revision) on the upstream release.
       - name: CMEasyRust - check product version
         shell: pwsh
-        run: python3 .\res\cmeasyrust\check-version.py --branch "$env:GITHUB_REF_NAME"
+        run: python3 .\res\cmeasyrust\check-version.py
 
       - name: Restore generated bridge
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -298,7 +296,7 @@ jobs:
       # the upstream release in Comments; each value is checked on its own.
       - name: CMEasyRust - check version resource of CMEasyRust.exe
         shell: pwsh
-        run: python3 .\res\cmeasyrust\check-version.py --branch "$env:GITHUB_REF_NAME" --variant flutter --exe .\Release\CMEasyRust.exe
+        run: python3 .\res\cmeasyrust\check-version.py --variant flutter --exe .\Release\CMEasyRust.exe
 
       - name: Upload Flutter64
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

@@ -35,7 +35,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = 'refs/heads/Ver1_4_9__006'
           test -f .github/patches/hbb_common-cmeasyrust.patch
           expected='7e1c392c62d39c364127307cd408421dd5f8cfb0'
           actual="$(git -C libs/hbb_common rev-parse HEAD)"
@@ -54,7 +53,7 @@ jobs:
       # release branch (1000 + its revision) on the upstream release.
       - name: CMEasyRust - check product version
         shell: bash
-        run: python3 res/cmeasyrust/check-version.py --branch "$GITHUB_REF_NAME"
+        run: python3 res/cmeasyrust/check-version.py
 
       - name: Install LLVM 32-bit
         uses: rustdesk-org/install-llvm-action-32bit@6aa7d9ad3df84dff01cd4596dd0fc880a7f47fce
@@ -133,7 +132,7 @@ jobs:
       # the upstream release in Comments; each value is checked on its own.
       - name: CMEasyRust - check version resource of CMEasyRust.exe
         shell: bash
-        run: python3 res/cmeasyrust/check-version.py --branch "$GITHUB_REF_NAME" --variant sciter --exe Release/CMEasyRust.exe
+        run: python3 res/cmeasyrust/check-version.py --variant sciter --exe Release/CMEasyRust.exe
 
       - name: Upload Sciter32
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
